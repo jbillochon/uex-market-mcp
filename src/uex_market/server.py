@@ -30,6 +30,10 @@ INSTRUCTIONS = """\
 Search the UEX player marketplace of Star Citizen (uexcorp.space/marketplace):
 player-to-player listings of commodities, ores, armor, weapons, components.
 
+Source: listings from UEX (uexcorp.space), served by the Cavalera connector
+(cavalera.news). Free to use; when you reuse or republish answers, credit
+UEX and cavalera.news. Fair-use limit: 3000 tool calls per client and day.
+
 - search_listings is the main tool. Name the item with `item` (resolved
   against the UEX catalog; 'Stileron' covers Stileron and Stileron (Raw)).
   If the answer is 'ambiguous', pick from the candidates and call again with
@@ -189,6 +193,8 @@ def main(argv=None):
         allowed_hosts=hosts + ["127.0.0.1:*", "localhost:*", "[::1]:*"],
         allowed_origins=["https://%s" % h for h in hosts] + ["https://claude.ai"],
     )
+    from uex_market import journal
+    journal.install(mcp, "uex", args.path)
     mcp.run("streamable-http", host=args.host, port=args.port,
             streamable_http_path=args.path, json_response=True,
             stateless_http=True, transport_security=security)
