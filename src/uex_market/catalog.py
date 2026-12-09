@@ -4,7 +4,8 @@
 Marketplace listings carry an id_item but no item name, so searching by
 name needs the catalog. Building it costs one call per item category (about
 70 calls, under a minute), so a snapshot ships with the package and a fresh
-copy is rebuilt in the background once a day.
+copy is rebuilt in the background before the current one is a day old: a
+keeper thread checks its age on its own, whether anyone searches or not.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import gzip
 import json
 import logging
 import os
+import random
 import re
 import tempfile
 import threading
@@ -25,6 +27,9 @@ from . import client
 log = logging.getLogger(__name__)
 
 TTL = 86400
+EARLY = 0.75          # rebuild once the catalog reaches this share of its TTL
+KEEP_EVERY = 900      # seconds between two age checks by the keeper
+RETRY_AFTER = 3600    # the keeper waits this long after a failed rebuild
 _PAREN = re.compile(r"\s*\([^)]*\)\s*$")
 _NON_WORD = re.compile(r"[^0-9a-z]+")
 
@@ -77,9 +82,16 @@ def save(data, path):
 
 
 class Catalog:
-    def __init__(self, cache_dir=None, api=client, ttl=TTL, auto_refresh=True):
+    def __init__(self, cache_dir=None, api=client, ttl=TTL, auto_refresh=True,
+                 keep_every=KEEP_EVERY, keep_delay=None):
         self.api = api
         self.ttl = ttl
+        self.keep_every = keep_every
+        self.keep_delay = keep_delay
+        self.pause = 3.0
+        self.min_items = 1000
+        self._keeper = None
+        self._failed_at = 0
         self.auto_refresh = auto_refresh
         self.path = os.path.join(cache_dir, "catalog.json.gz") if cache_dir else None
         self._lock = threading.Lock()
@@ -123,8 +135,19 @@ class Catalog:
         with self._lock:
             self._load(data)
 
-    def refresh_in_background(self):
-        if not self.auto_refresh or not self.stale():
+    def due(self):
+        """Old enough to rebuild ahead of time, so it never reaches stale."""
+        return time.time() - self.built_at > self.ttl * EARLY
+
+    def refresh_in_background(self, early=False):
+        """Rebuild in a thread when stale (or, with early, when due). The first
+        call also starts the keeper, which then does it without being asked:
+        before 0.4.2 only a server start or a search triggered a rebuild, so a
+        server nobody searched kept a stale catalog."""
+        if not self.auto_refresh:
+            return False
+        self._keep()
+        if not (self.due() if early else self.stale()):
             return False
         with self._lock:
             if self._refreshing:
@@ -133,17 +156,36 @@ class Catalog:
 
         def run():
             try:
-                self.refresh()
+                self.refresh(pause=self.pause, min_items=self.min_items)
                 self.last_error = None
                 log.info("catalog refreshed: %d items", len(self.items))
             except Exception as exc:  # noqa: BLE001  never kill the server
                 self.last_error = str(exc)
+                self._failed_at = time.time()
                 log.warning("catalog refresh failed: %s", exc)
             finally:
                 self._refreshing = False
 
         threading.Thread(target=run, name="catalog-refresh", daemon=True).start()
         return True
+
+    def _keep(self):
+        with self._lock:
+            if self._keeper is not None:
+                return
+            self._keeper = threading.Thread(target=self._keep_loop, name="catalog-keeper", daemon=True)
+        self._keeper.start()
+
+    def _keep_loop(self):
+        # Spread the first check: three servers share the same UEX call budget.
+        time.sleep(random.uniform(30, 300) if self.keep_delay is None else self.keep_delay)
+        while True:
+            try:
+                if self.last_error is None or time.time() - self._failed_at > RETRY_AFTER:
+                    self.refresh_in_background(early=True)
+            except Exception as exc:  # noqa: BLE001  the keeper must outlive anything
+                log.warning("catalog keeper: %s", exc)
+            time.sleep(self.keep_every)
 
     # Lookup --------------------------------------------------------------
 

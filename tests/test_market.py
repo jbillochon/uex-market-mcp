@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -59,6 +60,43 @@ class CatalogTest(unittest.TestCase):
         c2 = Catalog(d, api=FakeApi(), auto_refresh=False)
         self.assertEqual(len(c2.items), 6)
         self.assertFalse(c2.stale())
+
+
+class KeeperTest(unittest.TestCase):
+    def test_due_before_stale(self):
+        c = Catalog(None, api=FakeApi(), ttl=100, auto_refresh=False)
+        c.built_at = time.time() - 80
+        self.assertFalse(c.stale())
+        self.assertTrue(c.due())
+        self.assertFalse(c.refresh_in_background())      # auto_refresh off: nothing starts
+        self.assertIsNone(c._keeper)
+
+    def test_keeper_rebuilds_without_any_search(self):
+        d = tempfile.mkdtemp()
+        c = Catalog(d, api=FakeApi(), ttl=100, keep_every=0.05, keep_delay=0)
+        c.pause, c.min_items = 0, 1
+        c.built_at = time.time() - 80                    # due, not yet stale
+        self.assertFalse(c.refresh_in_background())      # not stale: only the keeper starts
+        end = time.time() + 5
+        while time.time() < end and time.time() - c.built_at > 10:
+            time.sleep(0.05)
+        self.assertLess(time.time() - c.built_at, 10)
+        self.assertTrue(os.path.exists(os.path.join(d, "catalog.json.gz")))
+        self.assertIsNone(c.last_error)
+        k = c._keeper
+        c.refresh_in_background()
+        self.assertIs(c._keeper, k)                      # one keeper per catalog
+
+    def test_failed_rebuild_is_recorded(self):
+        c = Catalog(None, api=FakeApi(), ttl=100, keep_every=0.05, keep_delay=0)
+        c.pause = 0                                      # min_items stays 1000: the fake is too small
+        c.built_at = time.time() - 80
+        c.refresh_in_background()
+        end = time.time() + 5
+        while time.time() < end and not c.last_error:
+            time.sleep(0.05)
+        self.assertIn("too small", c.last_error)
+        self.assertGreater(c._failed_at, 0)
 
 
 class SearchTest(unittest.TestCase):
