@@ -307,6 +307,10 @@ class Market:
             data=dict(source="UEX public API (uexcorp.space), live with short caches",
                       **sources),
         )
+        sans_prix = sum(1 for r in results if not r.get("price"))
+        if sans_prix and price_max is not None:
+            out["price_note"] = ("%d of these listings give no price (0 on UEX): they are kept, flagged, "
+                                 "since the seller may still be under your maximum." % sans_prix)
         if by_activity:
             out["seller_activity_note"] = (
                 "UEX publishes no last-login date. Sellers are ranked by their latest listing "
@@ -330,6 +334,7 @@ class Market:
             operation=r.get("operation"),
             quality=q,
             price=r.get("price"),
+            price_note=None if r.get("price") else "no price on the listing (0 on UEX): ask the seller",
             currency=r.get("currency"),
             unit=r.get("unit"),
             seller=r.get("seller"),
